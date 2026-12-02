@@ -206,6 +206,46 @@ print("Final output:")
 print(agent_output)
 ```
 
+## Using an existing Chromium browser over CDP
+
+The example above starts Chrome inside the agent's process through Helium. Sometimes the browser is started elsewhere instead, for example a runner that already has a Chromium instance with a prepared tab. In that case, give the agent custom tools that attach to the browser over the [Chrome DevTools Protocol (CDP)](https://chromedevtools.github.io/devtools-protocol/).
+
+With Playwright's synchronous API, create the connection **inside the tool call** and close it on the same thread. A `ToolCallingAgent` may run several tool calls of one step in parallel threads, and Playwright's sync objects are bound to the thread that created them. Reusing one `Page` object across tool calls fails with `greenlet.error: Cannot switch to a different thread` as soon as two calls run in the same step.
+
+```python
+from playwright.sync_api import sync_playwright
+from smolagents import tool
+
+
+def make_title_tool(endpoint: str, tab_url: str):
+    """Build a tool bound to one browser endpoint and one tab, chosen by the operator."""
+
+    @tool
+    def read_prepared_tab_title() -> str:
+        """Returns the title of the prepared browser tab."""
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.connect_over_cdp(endpoint)
+            try:
+                for context in browser.contexts:
+                    for page in context.pages:
+                        if page.url == tab_url:
+                            return page.title()
+                raise RuntimeError("Prepared tab not found")
+            finally:
+                browser.close()  # drops this connection; the browser and the tab keep running
+
+    return read_prepared_tab_title
+
+
+title_tool = make_title_tool("http://127.0.0.1:9222", "https://example.com/")
+```
+
+A few things to keep in mind:
+
+- Pass the endpoint and the exact tab URL to the tool factory, as above. The tool then has a fixed read operation, and the endpoint stays out of the model's input and tool arguments.
+- The browser and the prepared tab have their own lifecycle. `browser.close()` on a connection made with `connect_over_cdp` only disconnects Playwright; it does not close the browser.
+- A CDP endpoint gives full control of the browser, so only expose it to processes you trust.
+
 The system is particularly effective for tasks like:
 - Data extraction from websites
 - Web research automation
